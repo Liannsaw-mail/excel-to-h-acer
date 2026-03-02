@@ -85,6 +85,18 @@ def validate_hex_value(value_text, length_bytes):
     return True, ""
 
 
+def encode_value_bytes(value_text, length_bytes, byteorder):
+    value_text = str(value_text).strip()
+    value_int = int(value_text, 16)
+
+    # HQ format expands 1-byte literals (e.g. 0xFF, 0x08) across multi-byte fields.
+    hex_part = value_text[2:] if value_text.lower().startswith("0x") else value_text
+    if length_bytes > 1 and len(hex_part) <= 2:
+        return bytes([value_int & 0xFF]) * length_bytes
+
+    return value_int.to_bytes(length_bytes, byteorder=byteorder, signed=False)
+
+
 def replace_token_preserving_ws(raw_token, new_value):
     m = re.match(r"^(\s*)(.*?)(\s*)$", raw_token)
     if not m:
@@ -209,8 +221,8 @@ def cli_main(argv):
         if offset + length > max_end:
             max_end = offset + length
 
-    total_size = args.size if args.size is not None else max_end
-    if total_size is None or total_size < 0:
+    base_size = max_end
+    if base_size is None or base_size < 0:
         print("ERROR: Invalid size.")
         return 3
 
@@ -233,6 +245,11 @@ def cli_main(argv):
             os.makedirs(output_dir, exist_ok=True)
         
         # Generate binary data
+        if args.size is not None:
+            total_size = args.size
+        else:
+            total_size = base_size if variant in {"bv", "final"} else (base_size * 2)
+
         default_byte = 0xFF if variant == "bm" else 0x00
         data = bytearray([default_byte] * total_size)
         
@@ -245,7 +262,11 @@ def cli_main(argv):
                 return 2
             if length <= 0:
                 continue
-            if offset + length > total_size:
+            required_end = offset + length
+            if variant in {"bc", "bm"}:
+                required_end = max(required_end, offset + base_size + length)
+
+            if required_end > total_size:
                 print(f"ERROR: Row exceeds output size in variant {variant}")
                 return 4
             
@@ -281,12 +302,43 @@ def cli_main(argv):
                 value_int = int(value_text, 16)
             
             try:
-                b = value_int.to_bytes(length, byteorder=args.endian, signed=False)
+                if variant == "final":
+                    b = value_int.to_bytes(length, byteorder=args.endian, signed=False)
+                else:
+                    b = encode_value_bytes(value_text, length, args.endian)
             except Exception:
                 print(f"ERROR: Failed to convert value to bytes in variant {variant}")
                 return 6
-            
+
             data[offset:offset + length] = b
+
+            if variant == "bc":
+                cv_text = row.get("CV", "")
+                if cv_text:
+                    ok, msg = validate_hex_value(cv_text, length)
+                    if not ok:
+                        print(f"ERROR in variant {variant}: {msg}")
+                        return 5
+                    try:
+                        cv_bytes = encode_value_bytes(cv_text, length, args.endian)
+                    except Exception:
+                        print(f"ERROR: Failed to convert CV to bytes in variant {variant}")
+                        return 6
+                    data[offset + base_size:offset + base_size + length] = cv_bytes
+
+            elif variant == "bm":
+                fm_text = row.get("FM", "")
+                if fm_text:
+                    ok, msg = validate_hex_value(fm_text, length)
+                    if not ok:
+                        print(f"ERROR in variant {variant}: {msg}")
+                        return 5
+                    try:
+                        fm_bytes = encode_value_bytes(fm_text, length, args.endian)
+                    except Exception:
+                        print(f"ERROR: Failed to convert FM to bytes in variant {variant}")
+                        return 6
+                    data[offset + base_size:offset + base_size + length] = fm_bytes
         
         try:
             with open(output_file, "wb") as f:

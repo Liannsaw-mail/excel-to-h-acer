@@ -188,7 +188,7 @@ def cli_main(argv):
     parser = argparse.ArgumentParser(description="Info Block Editor CLI")
     parser.add_argument("--input", required=True, help="Path to .h file")
     parser.add_argument("--output", help="Path to output .bin (required for single variant, ignored for variant=all)")
-    parser.add_argument("--variant", choices=["bv", "bc", "bm", "final", "all"], 
+    parser.add_argument("--variant", choices=["bv", "bc", "bm", "all"],
                        default="all", help="Value variant(s) to generate")
     parser.add_argument("--endian", default="little", choices=["little", "big"], 
                        help="Byte order")
@@ -248,7 +248,7 @@ def cli_main(argv):
         if args.size is not None:
             total_size = args.size
         else:
-            total_size = base_size if variant in {"bv", "final"} else (base_size * 2)
+            total_size = base_size if variant == "bv" else (base_size * 2)
 
         default_byte = 0xFF if variant == "bm" else 0x00
         data = bytearray([default_byte] * total_size)
@@ -274,38 +274,18 @@ def cli_main(argv):
                 value_text = row.get("BV", "")
             elif variant == "bc":
                 value_text = row.get("BC", "")
-            elif variant == "bm":
+            else:  # bm
                 value_text = row.get("BM", "")
-            else:  # final
-                bv = row.get("BV", "")
-                bc = row.get("BC", "")
-                bm = row.get("BM", "")
-                fm = row.get("FM", "")
-                
-                if not (HEX_RE.match(bv) and HEX_RE.match(bc) and HEX_RE.match(bm)):
-                    continue
-                if fm and not HEX_RE.match(fm):
-                    continue
-                
-                final_int = calc_final_value(bv, bc, bm, fm if fm else "0xFF", length)
-                if final_int is None:
-                    continue
-                value_int = final_int
-            
-            if variant != "final":
-                if not value_text:
-                    continue
-                ok, msg = validate_hex_value(value_text, length)
-                if not ok:
-                    print(f"ERROR in variant {variant}: {msg}")
-                    return 5
-                value_int = int(value_text, 16)
+
+            if not value_text:
+                continue
+            ok, msg = validate_hex_value(value_text, length)
+            if not ok:
+                print(f"ERROR in variant {variant}: {msg}")
+                return 5
             
             try:
-                if variant == "final":
-                    b = value_int.to_bytes(length, byteorder=args.endian, signed=False)
-                else:
-                    b = encode_value_bytes(value_text, length, args.endian)
+                b = encode_value_bytes(value_text, length, args.endian)
             except Exception:
                 print(f"ERROR: Failed to convert value to bytes in variant {variant}")
                 return 6
